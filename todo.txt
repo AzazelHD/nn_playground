@@ -1,0 +1,11 @@
+[x] increase top gap of training data
+[x] weight/bias font bigger, and more space, 
+[x] network editor has a lot of unused space
+[x] make metrics graph taller
+[x] make neurons bigger
+[x] more gap from top with buttons add sample 
+[x] maybe allow custom activation function per layer (?)
+[x] add "predict" section
+[x] change input sample to be like a text area with a placeholder text saying "input data must be [x] passed in the form of input,output", and parse the text accordingly. new sample can be separated with \n, \t or ;
+[x] increase weights/bias font size
+[x] make the acc/loss graph display, i dont know, 10, 20 points per frame, to give that sense of dynamically adjust, even if the train is instant cuz very low neurons

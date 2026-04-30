@@ -1,12 +1,14 @@
+import { ActivationFunctionType } from "./ActivationFunctionType.js";
+
 export class NetworkModel {
-  constructor(topology, activation) {
+  constructor(layerSizes, activationConfig) {
     // Layer sizes by index, e.g. [1, 3, 1] => input, hidden, output.
-    this.topology = topology;
+    this.topology = layerSizes;
     // activation can be:
     // - string: "relu" (global)
     // - array: per-layer names (fallback to first entry)
     // - object: { default: "relu", layers: { 2: "tanh" } }
-    this.activation = activation;
+    this.activation = activationConfig;
     // Weight matrices between layers: weights[L][toNeuron][fromNeuron].
     this.weights = [];
     // Bias vectors per non-input layer: biases[L][toNeuron].
@@ -39,7 +41,7 @@ export class NetworkModel {
     }
   }
 
-  forward(inputVector) {
+  forward(inputValues) {
     // Forward pass:
     // 1) Start with the input values as the activations of layer 0.
     // 2) Move layer by layer from left to right until the output layer.
@@ -52,46 +54,55 @@ export class NetworkModel {
     // 7) After the last layer, return a cache object containing at least:
     //    input, zs (raw sums per layer), activations (activated values per layer), and output.
 
-    const activations = [inputVector];
-    const zs = [];
+    // Stores each layer's activated outputs. Index 0 is the input vector.
+    const layerActivations = [inputValues];
+    // Stores pre-activation sums z for each non-input layer.
+    const layerWeightedSums = [];
 
     for (let layerIndex = 0; layerIndex < this.weights.length; layerIndex += 1) {
-      const previousActivations = activations[layerIndex];
-      const layerWeights = this.weights[layerIndex];
-      const layerBiases = this.biases[layerIndex];
-      const currentZs = [];
-      const currentActivations = [];
+      // Output values from the previous layer feeding into this layer.
+      const previousLayerActivations = layerActivations[layerIndex];
+      // Weight matrix for current layer: [currentNeuron][previousNeuron].
+      const currentLayerWeights = this.weights[layerIndex];
+      // Bias vector for current layer: [currentNeuron].
+      const currentLayerBiases = this.biases[layerIndex];
+      // z values for all neurons in current layer.
+      const currentLayerWeightedSums = [];
+      // Activated outputs a for all neurons in current layer.
+      const currentLayerActivations = [];
 
-      for (let neuronIndex = 0; neuronIndex < layerWeights.length; neuronIndex += 1) {
-        let weightedSum = 0;
+      for (let neuronIndex = 0; neuronIndex < currentLayerWeights.length; neuronIndex += 1) {
+        // Single neuron's weighted sum before activation.
+        let neuronInputSum = 0;
         for (
-          let prevNeuronIndex = 0;
-          prevNeuronIndex < previousActivations.length;
-          prevNeuronIndex += 1
+          let previousNeuronIndex = 0;
+          previousNeuronIndex < previousLayerActivations.length;
+          previousNeuronIndex += 1
         ) {
-          weightedSum +=
-            previousActivations[prevNeuronIndex] * layerWeights[neuronIndex][prevNeuronIndex];
+          neuronInputSum +=
+            previousLayerActivations[previousNeuronIndex] *
+            currentLayerWeights[neuronIndex][previousNeuronIndex];
         }
-        weightedSum += layerBiases[neuronIndex];
-        currentZs.push(weightedSum);
-        currentActivations.push(this.applyActivation(weightedSum, layerIndex));
+        neuronInputSum += currentLayerBiases[neuronIndex];
+        currentLayerWeightedSums.push(neuronInputSum);
+        currentLayerActivations.push(this.applyActivation(neuronInputSum, layerIndex));
       }
 
-      zs.push(currentZs);
-      activations.push(currentActivations);
+      layerWeightedSums.push(currentLayerWeightedSums);
+      layerActivations.push(currentLayerActivations);
     }
 
     return {
-      input: inputVector,
-      zs,
-      activations,
-      output: activations[activations.length - 1],
+      input: inputValues,
+      zs: layerWeightedSums,
+      activations: layerActivations,
+      output: layerActivations[layerActivations.length - 1],
     };
 
     // throw new Error("TODO: implement forward(inputVector)");
   }
 
-  backward(trainingSample, forwardCache, learningRate) {
+  backward(sample, cache, learningRate) {
     // Backward pass:
     // 1) Pull out zs and activations from the forwardCache.
     //    Also grab the target value from trainingSample.target[0].
@@ -116,14 +127,110 @@ export class NetworkModel {
     //    this.biases[L][toNeuron]              -= learningRate * delta[toNeuron]
     //    Note: activations[L] is the *previous layer's* output (the inputs feeding into layer L+1).
 
-    const { zs, activations } = forwardCache;
-    const target = trainingSample.target;
-    const delta = [];
+    // Cached forward-pass tensors.
+    const { zs: layerWeightedSums, activations: layerActivations } = cache;
+    const targetValues = sample.target;
 
-    const lastLayerIndex = activations.length - 1;
+    // One delta vector per non-input layer. Index L aligns with weights[L] and biases[L].
+    const layerDeltas = new Array(this.weights.length);
 
-    const outputA = activations[lastLayerIndex];
-    const outputZ = zs[zs.length - 1];
+    // Output layer corresponds to the last weight layer.
+    const outputWeightLayerIndex = this.weights.length - 1;
+    const outputActivations = layerActivations[outputWeightLayerIndex + 1];
+    const outputWeightedSums = layerWeightedSums[outputWeightLayerIndex];
+    const outputLayerDeltas = [];
+
+    // 1) Output delta: (prediction - target) * activation'(z).
+    for (
+      let outputNeuronIndex = 0;
+      outputNeuronIndex < outputActivations.length;
+      outputNeuronIndex += 1
+    ) {
+      const lossGradientAtOutput =
+        outputActivations[outputNeuronIndex] - targetValues[outputNeuronIndex];
+      outputLayerDeltas[outputNeuronIndex] =
+        lossGradientAtOutput *
+        this.activationDerivative(
+          outputActivations[outputNeuronIndex],
+          outputWeightedSums[outputNeuronIndex],
+          outputWeightLayerIndex,
+        );
+    }
+    layerDeltas[outputWeightLayerIndex] = outputLayerDeltas;
+
+    // 2) Hidden deltas: move right-to-left and collect weighted blame from next layer.
+    for (
+      let weightLayerIndex = this.weights.length - 2;
+      weightLayerIndex >= 0;
+      weightLayerIndex -= 1
+    ) {
+      const currentLayerDeltas = [];
+      const nextLayerDeltas = layerDeltas[weightLayerIndex + 1];
+      const currentLayerActivations = layerActivations[weightLayerIndex + 1];
+      const currentLayerWeightedSums = layerWeightedSums[weightLayerIndex];
+
+      for (
+        let currentNeuronIndex = 0;
+        currentNeuronIndex < currentLayerActivations.length;
+        currentNeuronIndex += 1
+      ) {
+        let weightedBlameFromNextLayer = 0;
+
+        for (
+          let nextNeuronIndex = 0;
+          nextNeuronIndex < nextLayerDeltas.length;
+          nextNeuronIndex += 1
+        ) {
+          weightedBlameFromNextLayer +=
+            this.weights[weightLayerIndex + 1][nextNeuronIndex][currentNeuronIndex] *
+            nextLayerDeltas[nextNeuronIndex];
+        }
+
+        currentLayerDeltas[currentNeuronIndex] =
+          weightedBlameFromNextLayer *
+          this.activationDerivative(
+            currentLayerActivations[currentNeuronIndex],
+            currentLayerWeightedSums[currentNeuronIndex],
+            weightLayerIndex,
+          );
+      }
+
+      layerDeltas[weightLayerIndex] = currentLayerDeltas;
+    }
+
+    // 3) Gradient descent update for each parameter.
+    // Clip each gradient component individually (delta * prev_activation for weights,
+    // delta alone for biases). This prevents large inputs from causing overshoot —
+    // clipping delta alone is insufficient when input values are large.
+    const MAX_GRAD = 5.0;
+    for (let weightLayerIndex = 0; weightLayerIndex < this.weights.length; weightLayerIndex += 1) {
+      const previousLayerActivations = layerActivations[weightLayerIndex];
+      const currentLayerDeltas = layerDeltas[weightLayerIndex];
+
+      for (
+        let currentNeuronIndex = 0;
+        currentNeuronIndex < this.weights[weightLayerIndex].length;
+        currentNeuronIndex += 1
+      ) {
+        const rawDelta = currentLayerDeltas[currentNeuronIndex];
+        // Skip this neuron entirely if the delta is not finite (NaN / Infinity).
+        if (!Number.isFinite(rawDelta)) continue;
+
+        for (
+          let previousNeuronIndex = 0;
+          previousNeuronIndex < this.weights[weightLayerIndex][currentNeuronIndex].length;
+          previousNeuronIndex += 1
+        ) {
+          const rawWeightGrad = rawDelta * previousLayerActivations[previousNeuronIndex];
+          const weightGrad = Math.max(-MAX_GRAD, Math.min(MAX_GRAD, rawWeightGrad));
+          this.weights[weightLayerIndex][currentNeuronIndex][previousNeuronIndex] -=
+            learningRate * weightGrad;
+        }
+
+        const biasGrad = Math.max(-MAX_GRAD, Math.min(MAX_GRAD, rawDelta));
+        this.biases[weightLayerIndex][currentNeuronIndex] -= learningRate * biasGrad;
+      }
+    }
 
     // throw new Error("TODO: implement backward(trainingSample, forwardCache, learningRate)");
   }
@@ -138,8 +245,9 @@ export class NetworkModel {
     // throw new Error("TODO: implement predict(inputVector)");
   }
 
-  getActivationForLayer(layerIndex) {
-    const targetLayerIndex = layerIndex + 1;
+  getActivationForLayer(weightLayerIndex) {
+    // Activation config is keyed by activation layer index (input layer is index 0).
+    const activationLayerIndex = weightLayerIndex + 1;
 
     if (typeof this.activation === "string") {
       return this.activation;
@@ -147,8 +255,8 @@ export class NetworkModel {
 
     if (Array.isArray(this.activation)) {
       const specific =
-        this.activation[targetLayerIndex] ??
-        this.activation[layerIndex] ??
+        this.activation[activationLayerIndex] ??
+        this.activation[weightLayerIndex] ??
         (this.activation.length === 1 ? this.activation[0] : undefined);
 
       if (typeof specific === "string") {
@@ -157,17 +265,19 @@ export class NetworkModel {
     }
 
     if (this.activation && typeof this.activation === "object") {
-      const layers = this.activation.layers;
+      const activationByLayer = this.activation.layers;
 
-      if (layers && typeof layers === "object") {
-        const specific = layers[targetLayerIndex] ?? layers[String(targetLayerIndex)];
+      if (activationByLayer && typeof activationByLayer === "object") {
+        const specific =
+          activationByLayer[activationLayerIndex] ??
+          activationByLayer[String(activationLayerIndex)];
         if (typeof specific === "string") {
           return specific;
         }
       }
 
       const directSpecific =
-        this.activation[targetLayerIndex] ?? this.activation[String(targetLayerIndex)];
+        this.activation[activationLayerIndex] ?? this.activation[String(activationLayerIndex)];
       if (typeof directSpecific === "string") {
         return directSpecific;
       }
@@ -181,35 +291,35 @@ export class NetworkModel {
       }
     }
 
-    return "sigmoid";
+    return ActivationFunctionType.SIGMOID;
   }
 
-  applyActivation(x, layerIndex = 0) {
-    const activationName = this.getActivationForLayer(layerIndex);
+  applyActivation(inputValue, weightLayerIndex = 0) {
+    const activationName = this.getActivationForLayer(weightLayerIndex);
 
-    if (activationName === "sigmoid") {
-      return 1 / (1 + Math.exp(-x));
-    } else if (activationName === "tanh") {
-      return Math.tanh(x);
-    } else if (activationName === "relu") {
-      return x > 0 ? x : 0;
-    } else if (activationName === "linear") {
-      return x;
+    if (activationName === ActivationFunctionType.SIGMOID) {
+      return 1 / (1 + Math.exp(-inputValue));
+    } else if (activationName === ActivationFunctionType.TANH) {
+      return Math.tanh(inputValue);
+    } else if (activationName === ActivationFunctionType.RELU) {
+      return inputValue > 0 ? inputValue : 0;
+    } else if (activationName === ActivationFunctionType.LINEAR) {
+      return inputValue;
     } else {
       throw new Error(`Unsupported activation function: ${activationName}`);
     }
   }
 
-  activationDerivative(activatedX, rawZ, layerIndex = 0) {
-    const activationName = this.getActivationForLayer(layerIndex);
+  activationDerivative(activatedValue, weightedSumValue, weightLayerIndex = 0) {
+    const activationName = this.getActivationForLayer(weightLayerIndex);
 
-    if (activationName === "sigmoid") {
-      return activatedX * (1 - activatedX);
-    } else if (activationName === "tanh") {
-      return 1 - activatedX * activatedX;
-    } else if (activationName === "relu") {
-      return rawZ > 0 ? 1 : 0;
-    } else if (activationName === "linear") {
+    if (activationName === ActivationFunctionType.SIGMOID) {
+      return activatedValue * (1 - activatedValue);
+    } else if (activationName === ActivationFunctionType.TANH) {
+      return 1 - activatedValue * activatedValue;
+    } else if (activationName === ActivationFunctionType.RELU) {
+      return weightedSumValue > 0 ? 1 : 0;
+    } else if (activationName === ActivationFunctionType.LINEAR) {
       return 1;
     } else {
       throw new Error(`Unsupported activation function: ${activationName}`);

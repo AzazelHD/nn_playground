@@ -14,36 +14,55 @@
   </head>
   <body>
     <header class="app-header">
-      <h1>Neural Network Playground</h1>
-      <p>Interactive neural network builder.</p>
+      <div>
+        <h1>Neural Network Playground</h1>
+        <p>Interactive neural network builder.</p>
+      </div>
+      <button
+        id="theme-toggle"
+        class="theme-toggle"
+        type="button"
+        aria-label="Toggle theme"
+        aria-pressed="true"
+        title="Toggle theme"
+      >
+        <span class="theme-icon theme-icon-moon" aria-hidden="true">moon</span>
+        <span class="theme-icon theme-icon-sun" aria-hidden="true">sun</span>
+      </button>
     </header>
 
     <main class="workspace" aria-label="Neural network playground workspace">
       <aside class="control-panel" aria-label="Model controls">
         <section class="panel-block" aria-labelledby="topology-heading">
           <h2 id="topology-heading">Topology</h2>
-          <form id="topology-form">
-            <label for="layer-list">Layers (comma-separated sizes)</label>
-            <input id="layer-list" name="layerList" type="text" value="1,1" />
+          <div class="layer-section">
+            <div id="hidden-layer-controls" class="layer-controls" aria-live="polite">
+              <button
+                id="add-hidden-layer-btn"
+                class="add-layer-btn"
+                type="button"
+                aria-label="Add hidden layer"
+              >
+                +
+              </button>
+            </div>
+          </div>
 
-            <label for="activation-select">Activation</label>
-            <select id="activation-select" name="activation">
-              <option value="sigmoid">Sigmoid</option>
-              <option value="tanh">Tanh</option>
-              <option value="relu">ReLU</option>
-            </select>
-
-            <button type="submit">Apply Topology</button>
-          </form>
+          <label for="activation-select">Activation</label>
+          <select id="activation-select" name="activation">
+            <option value="sigmoid">Sigmoid</option>
+            <option value="tanh">Tanh</option>
+            <option value="relu" selected>ReLU</option>
+            <option value="linear">Linear</option>
+          </select>
         </section>
 
         <section class="panel-block" aria-labelledby="data-heading">
           <h2 id="data-heading">Training Data</h2>
-          <label for="sample-input">Input (x)</label>
-          <input id="sample-input" type="text" />
-
-          <label for="sample-target">Target (y)</label>
-          <input id="sample-target" type="text" />
+          <textarea
+            id="sample-textarea"
+            placeholder="input,output&#10;e.g. 0.5,0.25&#10;Separate with newline, tab, or semicolon"
+          ></textarea>
 
           <div class="button-row">
             <button id="add-sample-btn" type="button">Add Sample</button>
@@ -56,15 +75,24 @@
         <section class="panel-block" aria-labelledby="training-heading">
           <h2 id="training-heading">Training</h2>
           <label for="learning-rate">Learning rate</label>
-          <input id="learning-rate" type="number" min="0.0001" step="0.0001" value="0.1" />
+          <input id="learning-rate" type="number" min="0.0001" step="0.0001" value="0.01" />
 
           <label for="epoch-count">Epochs per run</label>
           <input id="epoch-count" type="number" min="1" step="1" value="100" />
 
           <div class="button-row">
-            <button id="train-once-btn" type="button">Train Once</button>
+            <button id="train-once-btn" type="button">Train</button>
             <button id="reset-btn" type="button">Reset</button>
           </div>
+          <p id="total-epochs-label" class="total-epochs-label">Total epochs: 0</p>
+        </section>
+
+        <section class="panel-block" aria-labelledby="predict-heading">
+          <h2 id="predict-heading">Predict</h2>
+          <label for="predict-input">Input values</label>
+          <input id="predict-input" type="text" placeholder="e.g. 0.5" />
+          <button id="predict-btn" type="button">Predict</button>
+          <p id="predict-readout" class="predict-readout">Output: --</p>
         </section>
       </aside>
 
@@ -76,14 +104,24 @@
 
         <article class="canvas-block" aria-labelledby="metrics-canvas-title">
           <h2 id="metrics-canvas-title">Metrics</h2>
-          <canvas id="metrics-canvas" width="900" height="240"></canvas>
-          <p id="metrics-readout" class="metrics-readout">Accuracy: -- | Loss: --</p>
+          <div class="metrics-canvas-wrap">
+            <canvas id="metrics-canvas" width="900" height="240"></canvas>
+            <button
+              id="metrics-mode-btn"
+              class="metrics-mode-btn"
+              type="button"
+              title="Switch metric"
+            >
+              R²
+            </button>
+          </div>
+          <p id="metrics-readout" class="metrics-readout">Acc (±5%): -- | Loss: --</p>
         </article>
       </section>
     </main>
 
     <footer class="app-footer">
-      <small>Phase 1 template: topology + rendering + data parsing.</small>
+      <small>Input/output are fixed to 1 neuron. Hidden layers: up to 3, each 1-3 neurons.</small>
     </footer>
 
     <script type="module" src="src/main.js"></script>

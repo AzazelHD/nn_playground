@@ -1,5 +1,6 @@
 import { AppState } from "../state/AppState.js";
 import { NetworkModel } from "../model/NetworkModel.js";
+import { ActivationFunctionType } from "../model/ActivationFunctionType.js";
 import { DataManager } from "../data/DataManager.js";
 import { Trainer } from "../training/Trainer.js";
 import { NetworkRenderer } from "../rendering/NetworkRenderer.js";
@@ -7,14 +8,17 @@ import { MetricsRenderer } from "../rendering/MetricsRenderer.js";
 
 export class PlaygroundApp {
   constructor() {
+    this.maxHiddenLayers = 3;
+    this.maxHiddenNeurons = 3;
+
     this.state = new AppState();
 
     this.elements = {
-      topologyForm: document.getElementById("topology-form"),
-      layerList: document.getElementById("layer-list"),
+      themeToggle: document.getElementById("theme-toggle"),
+      addHiddenLayerBtn: document.getElementById("add-hidden-layer-btn"),
+      hiddenLayerControls: document.getElementById("hidden-layer-controls"),
       activation: document.getElementById("activation-select"),
-      sampleInput: document.getElementById("sample-input"),
-      sampleTarget: document.getElementById("sample-target"),
+      sampleTextarea: document.getElementById("sample-textarea"),
       addSampleBtn: document.getElementById("add-sample-btn"),
       clearSamplesBtn: document.getElementById("clear-samples-btn"),
       sampleCount: document.getElementById("sample-count"),
@@ -23,9 +27,14 @@ export class PlaygroundApp {
       epochCount: document.getElementById("epoch-count"),
       trainOnceBtn: document.getElementById("train-once-btn"),
       resetBtn: document.getElementById("reset-btn"),
+      predictInput: document.getElementById("predict-input"),
+      predictBtn: document.getElementById("predict-btn"),
+      predictReadout: document.getElementById("predict-readout"),
       networkCanvas: document.getElementById("network-canvas"),
       metricsCanvas: document.getElementById("metrics-canvas"),
       metricsReadout: document.getElementById("metrics-readout"),
+      totalEpochsLabel: document.getElementById("total-epochs-label"),
+      metricsModeBtn: document.getElementById("metrics-mode-btn"),
     };
 
     this.model = new NetworkModel(this.state.topology, this.state.activation);
@@ -39,16 +48,40 @@ export class PlaygroundApp {
   }
 
   start() {
+    this.elements.activation.value = this.state.activation;
+    this.applyTheme("dark");
+    this.renderTopologyControls();
     this.bindUiEvents();
     this.renderSampleList();
     this.safeDrawTopology();
-    this.metricsRenderer.updateReadout(null, null);
+    this.metricsRenderer.updateReadout(null, null, null);
   }
 
   bindUiEvents() {
-    this.elements.topologyForm.addEventListener("submit", (event) => {
-      event.preventDefault();
-      this.handleTopologySubmit();
+    this.elements.themeToggle.addEventListener("click", () => {
+      const currentTheme = document.body.dataset.theme === "dark" ? "dark" : "light";
+      const nextTheme = currentTheme === "dark" ? "light" : "dark";
+      this.applyTheme(nextTheme);
+    });
+
+    this.elements.addHiddenLayerBtn.addEventListener("click", () => {
+      this.handleAddHiddenLayerClick();
+    });
+
+    this.elements.hiddenLayerControls.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-action][data-hidden-index]");
+      if (!button) {
+        return;
+      }
+
+      const action = button.dataset.action;
+      const hiddenLayerIndex = Number(button.dataset.hiddenIndex);
+      this.handleNeuronControlClick(action, hiddenLayerIndex);
+    });
+
+    this.elements.activation.addEventListener("change", () => {
+      this.state.activation = ActivationFunctionType.fromValue(this.elements.activation.value);
+      this.rebuildModel(true);
     });
 
     this.elements.addSampleBtn.addEventListener("click", () => {
@@ -67,54 +100,183 @@ export class PlaygroundApp {
       this.handleResetClick();
     });
 
+    this.elements.predictBtn.addEventListener("click", () => {
+      this.handlePredictClick();
+    });
+
+    this.elements.metricsModeBtn.addEventListener("click", () => {
+      const isR2 = this.metricsRenderer.mode === "r2";
+      this.metricsRenderer.mode = isR2 ? "relative" : "r2";
+      this.elements.metricsModeBtn.textContent = isR2 ? "R²" : "±5%";
+      this.metricsRenderer.updateReadout(
+        this.state.metrics.latestLoss,
+        this.state.metrics.latestAccuracy,
+        this.state.metrics.latestR2,
+      );
+      this.metricsRenderer.drawHistory(
+        this.state.metrics.lossHistory,
+        this.state.metrics.accuracyHistory,
+        this.state.metrics.r2History,
+      );
+    });
+
     window.addEventListener("resize", () => {
       this.safeDrawTopology();
       this.safeDrawMetrics();
     });
   }
 
-  handleTopologySubmit() {
-    // TODO (You): Enforce learning-scope limits: total layers 2-3 and each layer size 1-3.
-    const parsedTopology = this.elements.layerList.value
-      .split(",")
-      .map((n) => Number(n.trim()))
-      .filter((n) => Number.isInteger(n) && n > 0);
+  getHiddenLayerSizes() {
+    return this.state.topology.slice(1, -1);
+  }
 
-    if (parsedTopology.length < 2 || parsedTopology.length > 3) {
-      alert("Topology must have 2 or 3 layers.");
+  applyHiddenLayerSizes(hiddenLayerSizes) {
+    this.state.topology = [1, ...hiddenLayerSizes, 1];
+    this.renderTopologyControls();
+    this.rebuildModel(true);
+  }
+
+  handleAddHiddenLayerClick() {
+    const hiddenLayerSizes = this.getHiddenLayerSizes();
+    if (hiddenLayerSizes.length >= this.maxHiddenLayers) {
       return;
     }
 
-    if (parsedTopology[0] !== 1 || parsedTopology[parsedTopology.length - 1] !== 1) {
-      alert("For now, input and output layers must each have exactly 1 neuron.");
+    hiddenLayerSizes.push(1);
+    this.applyHiddenLayerSizes(hiddenLayerSizes);
+  }
+
+  handleNeuronControlClick(action, hiddenLayerIndex) {
+    const hiddenLayerSizes = this.getHiddenLayerSizes();
+    const layerSize = hiddenLayerSizes[hiddenLayerIndex];
+
+    if (!Number.isInteger(layerSize)) {
       return;
     }
 
-    if (parsedTopology.some((size) => size < 1 || size > 3)) {
-      alert("Each layer must contain between 1 and 3 neurons.");
-      return;
+    if (action === "remove-layer") {
+      hiddenLayerSizes.splice(hiddenLayerIndex, 1);
+    } else if (action === "increase") {
+      hiddenLayerSizes[hiddenLayerIndex] = Math.min(this.maxHiddenNeurons, layerSize + 1);
+    } else if (action === "decrease") {
+      hiddenLayerSizes[hiddenLayerIndex] = Math.max(1, layerSize - 1);
     }
 
-    this.state.topology = parsedTopology;
-    this.state.activation = this.elements.activation.value;
+    this.applyHiddenLayerSizes(hiddenLayerSizes);
+  }
+
+  renderTopologyControls() {
+    const hiddenLayerSizes = this.getHiddenLayerSizes();
+    const addBtn = this.elements.addHiddenLayerBtn;
+    this.elements.hiddenLayerControls.innerHTML = "";
+
+    hiddenLayerSizes.forEach((size, index) => {
+      const layerCard = document.createElement("div");
+      layerCard.className = "layer-card";
+
+      // × remove button — absolutely positioned to top-right corner
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "remove-layer-btn";
+      removeBtn.dataset.action = "remove-layer";
+      removeBtn.dataset.hiddenIndex = String(index);
+      removeBtn.setAttribute("aria-label", `Remove hidden layer ${index + 1}`);
+      removeBtn.textContent = "✕";
+
+      const title = document.createElement("p");
+      title.className = "layer-title";
+      title.textContent = `Hidden ${index + 1}`;
+
+      const sizeReadout = document.createElement("p");
+      sizeReadout.className = "layer-size";
+      sizeReadout.textContent = `${size} ${size === 1 ? "neuron" : "neurons"}`;
+
+      const meta = document.createElement("div");
+      meta.className = "layer-meta";
+      meta.appendChild(title);
+      meta.appendChild(sizeReadout);
+
+      const increaseBtn = document.createElement("button");
+      increaseBtn.type = "button";
+      increaseBtn.className = "layer-step-btn";
+      increaseBtn.dataset.action = "increase";
+      increaseBtn.dataset.hiddenIndex = String(index);
+      increaseBtn.disabled = size >= this.maxHiddenNeurons;
+      increaseBtn.textContent = "+";
+
+      const decreaseBtn = document.createElement("button");
+      decreaseBtn.type = "button";
+      decreaseBtn.className = "layer-step-btn";
+      decreaseBtn.dataset.action = "decrease";
+      decreaseBtn.dataset.hiddenIndex = String(index);
+      decreaseBtn.disabled = size <= 1;
+      decreaseBtn.textContent = "−";
+
+      const controls = document.createElement("div");
+      controls.className = "layer-action-group";
+      controls.appendChild(increaseBtn);
+      controls.appendChild(decreaseBtn);
+
+      layerCard.appendChild(removeBtn);
+      layerCard.appendChild(meta);
+      layerCard.appendChild(controls);
+      this.elements.hiddenLayerControls.appendChild(layerCard);
+    });
+
+    const reachedMaxHiddenLayers = hiddenLayerSizes.length >= this.maxHiddenLayers;
+    if (!reachedMaxHiddenLayers) {
+      addBtn.disabled = false;
+      this.elements.hiddenLayerControls.appendChild(addBtn);
+    }
+  }
+
+  rebuildModel(clearMetrics = false) {
     this.model = new NetworkModel(this.state.topology, this.state.activation);
     this.model.initializeParameters();
     this.trainer = new Trainer(this.model, this.state);
+    this.totalEpochs = 0;
+    if (this.elements.totalEpochsLabel) {
+      this.elements.totalEpochsLabel.textContent = `Total epochs: 0`;
+    }
+
+    if (clearMetrics) {
+      this.state.metrics.r2History = [];
+      this.state.metrics.lossHistory = [];
+      this.state.metrics.accuracyHistory = [];
+      this.state.metrics.latestLoss = null;
+      this.state.metrics.latestAccuracy = null;
+      this.state.metrics.latestR2 = null;
+      this.metricsRenderer.updateReadout(null, null, null);
+      this.safeDrawMetrics();
+    }
+
     this.validateDataset();
     this.safeDrawTopology();
   }
 
+  applyTheme(theme) {
+    const normalizedTheme = theme === "dark" ? "dark" : "light";
+    document.body.dataset.theme = normalizedTheme;
+    const isDark = normalizedTheme === "dark";
+    this.elements.themeToggle.setAttribute("aria-pressed", String(isDark));
+    this.elements.themeToggle.dataset.theme = normalizedTheme;
+    this.safeDrawTopology();
+    this.safeDrawMetrics();
+  }
+
   handleAddSampleClick() {
     try {
-      const sample = DataManager.createSampleFromInputs(
-        this.elements.sampleInput.value,
-        this.elements.sampleTarget.value,
+      const inputSize = this.state.topology[0];
+      const outputSize = this.state.topology[this.state.topology.length - 1];
+      const newSamples = DataManager.parseBulkSamples(
+        this.elements.sampleTextarea.value,
+        inputSize,
+        outputSize,
       );
-      const nextDataset = [...this.state.dataset, sample];
+      const nextDataset = [...this.state.dataset, ...newSamples];
       DataManager.validateSampleShape(nextDataset, this.state.topology);
       this.state.dataset = nextDataset;
-      this.elements.sampleInput.value = "";
-      this.elements.sampleTarget.value = "";
+      this.elements.sampleTextarea.value = "";
       this.renderSampleList();
     } catch (error) {
       alert(error.message);
@@ -162,8 +324,16 @@ export class PlaygroundApp {
 
     try {
       const latest = this.trainer.runTraining(this.state.dataset, epochs);
-      this.metricsRenderer.updateReadout(latest.loss, latest.accuracy);
-      this.safeDrawMetrics();
+      this.totalEpochs += epochs;
+      if (this.elements.totalEpochsLabel) {
+        this.elements.totalEpochsLabel.textContent = `Total epochs: ${this.totalEpochs.toLocaleString()}`;
+      }
+      this.metricsRenderer.updateReadout(latest.loss, latest.accuracy, latest.r2);
+      this.metricsRenderer.drawHistory(
+        this.state.metrics.lossHistory,
+        this.state.metrics.accuracyHistory,
+        this.state.metrics.r2History,
+      );
       this.safeDrawTopology();
     } catch (error) {
       alert(error.message);
@@ -171,18 +341,25 @@ export class PlaygroundApp {
   }
 
   handleResetClick() {
-    this.state.metrics.lossHistory = [];
-    this.state.metrics.accuracyHistory = [];
-    this.state.metrics.latestLoss = null;
-    this.state.metrics.latestAccuracy = null;
-    this.state.dataset = [];
-    this.model = new NetworkModel(this.state.topology, this.state.activation);
-    this.model.initializeParameters();
-    this.trainer = new Trainer(this.model, this.state);
-    this.renderSampleList();
-    this.metricsRenderer.updateReadout(null, null);
-    this.safeDrawMetrics();
-    this.safeDrawTopology();
+    this.rebuildModel(true);
+    this.elements.predictReadout.textContent = "Output: --";
+    this.metricsRenderer.updateReadout(null, null, null);
+    this.metricsRenderer.drawHistory([], [], []);
+  }
+
+  handlePredictClick() {
+    try {
+      const inputValues = DataManager.parseNumberList(this.elements.predictInput.value, "Input");
+      const expectedInputs = this.state.topology[0];
+      if (inputValues.length !== expectedInputs) {
+        throw new Error(`Expected ${expectedInputs} input value(s), got ${inputValues.length}.`);
+      }
+      const cache = this.model.forward(inputValues);
+      const output = cache.output.map((v) => v.toFixed(4)).join(", ");
+      this.elements.predictReadout.textContent = `Output: ${output}`;
+    } catch (error) {
+      alert(error.message);
+    }
   }
 
   safeDrawTopology() {
@@ -201,6 +378,7 @@ export class PlaygroundApp {
       this.metricsRenderer.drawHistory(
         this.state.metrics.lossHistory,
         this.state.metrics.accuracyHistory,
+        this.state.metrics.r2History,
       );
     } catch (error) {
       this.drawPlaceholder(
@@ -212,10 +390,13 @@ export class PlaygroundApp {
 
   drawPlaceholder(canvas, message) {
     const ctx = canvas.getContext("2d");
+    const styles = getComputedStyle(document.body);
+    const canvasBg = styles.getPropertyValue("--canvas-bg").trim() || "#f8fafc";
+    const textColor = styles.getPropertyValue("--ink-1").trim() || "#475569";
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#f8fafc";
+    ctx.fillStyle = canvasBg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#475569";
+    ctx.fillStyle = textColor;
     ctx.font = "16px IBM Plex Mono";
     ctx.fillText(message, 24, 40);
   }

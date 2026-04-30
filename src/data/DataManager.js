@@ -26,6 +26,37 @@ export class DataManager {
     };
   }
 
+  static parseBulkSamples(text, inputSize, outputSize) {
+    const segments = text
+      .split(/[\n\t;]+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+
+    if (!segments.length) {
+      throw new Error("No samples found. Enter at least one input,output pair.");
+    }
+
+    return segments.map((segment, i) => {
+      const values = segment.split(",").map((token) => Number(token.trim()));
+
+      if (values.some((v) => Number.isNaN(v))) {
+        throw new Error(`Sample ${i + 1}: contains non-numeric values.`);
+      }
+
+      const expectedLength = inputSize + outputSize;
+      if (values.length !== expectedLength) {
+        throw new Error(
+          `Sample ${i + 1}: expected ${expectedLength} value(s) (${inputSize} input + ${outputSize} output), got ${values.length}.`,
+        );
+      }
+
+      return {
+        input: values.slice(0, inputSize),
+        target: values.slice(inputSize),
+      };
+    });
+  }
+
   static validateSampleShape(dataset, topology) {
     const inputSize = topology[0];
     const outputSize = topology[topology.length - 1];
